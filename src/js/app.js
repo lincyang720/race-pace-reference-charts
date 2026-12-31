@@ -1,11 +1,11 @@
 (function () {
   var KM_PER_MILE = 1.609344;
   var PRESETS = {
-    "5k": { miles: 3.106855961, km: 5 },
-    "10k": { miles: 6.213711922, km: 10 },
-    "half": { miles: 13.109375, km: 21.0975 },
-    "marathon": { miles: 26.21875, km: 42.195 },
-    "mile": { miles: 1, km: 1.609344 },
+    "5k": { name: "5K", km: 5 },
+    "10k": { name: "10K", km: 10 },
+    "half": { name: "Half", km: 21.0975 },
+    "marathon": { name: "Marathon", km: 42.195 },
+    "mile": { km: KM_PER_MILE },
     "custom": null
   };
 
@@ -53,7 +53,49 @@
     return document.body.getAttribute("data-unit") || "miles";
   }
 
+  // Keep full precision across unit switches. Edits and presets replace the stored values.
+  // Distances are km, target speed is km/h, and paces are seconds per km.
+  var metricValues = {};
+  var pacePerKm = {};
+  function kmPerUnit() {
+    return getUnit() === "km" ? 1 : KM_PER_MILE;
+  }
+
+  function bindMeasurements() {
+    ["distance", "bike-distance", "bike-speed", "tm-distance", "rw-distance"].forEach(function (id) {
+      var input = $(id);
+      if (!input) return;
+      function read() {
+        metricValues[id] = input.valueAsNumber * kmPerUnit();
+      }
+      read();
+      input.addEventListener("input", read);
+    });
+    ["pace", "tm-pace", "rw-run-pace", "rw-walk-pace"].forEach(function (id) {
+      var min = $(id + "-min"), sec = $(id + "-sec");
+      if (!min || !sec) return;
+      function read() {
+        pacePerKm[id] = parseHMS(0, min.valueAsNumber, sec.valueAsNumber) / kmPerUnit();
+      }
+      read();
+      min.addEventListener("input", read);
+      sec.addEventListener("input", read);
+    });
+  }
+
+  function showMeasurement(id) {
+    var value = metricValues[id] / kmPerUnit();
+    var digits = id === "bike-speed" ? 2 : id === "distance" ? 4 : 3;
+    $(id).value = isFinite(value) ? String(Number(value.toFixed(digits))) : "";
+  }
+
+  function setDistanceKm(km) {
+    metricValues.distance = km;
+    showMeasurement("distance");
+  }
+
   function setUnit(u) {
+    if (u === getUnit()) return;
     document.body.setAttribute("data-unit", u);
     document.querySelectorAll("[data-unit-btn]").forEach(function (btn) {
       btn.setAttribute("aria-pressed", btn.getAttribute("data-unit-btn") === u ? "true" : "false");
@@ -61,43 +103,14 @@
     document.querySelectorAll("[data-unit-label]").forEach(function (el) {
       el.textContent = u === "km" ? "km" : "mi";
     });
-    // Keep physical distances and input paces consistent when changing units.
-    ["tm-distance", "bike-distance", "rw-distance"].forEach(function (id) {
-      var el = $(id);
-      if (!el) return;
-      var previousUnit = el.dataset.lastUnit || "miles";
-      var value = parseFloat(el.value);
-      if (previousUnit !== u && isFinite(value) && value >= 0) {
-        el.value = (u === "km" ? value * KM_PER_MILE : value / KM_PER_MILE).toFixed(3);
+    Object.keys(metricValues).forEach(showMeasurement);
+    Object.keys(pacePerKm).forEach(function (id) {
+      var seconds = Math.round(pacePerKm[id] * kmPerUnit());
+      if (seconds > 0) {
+        $(id + "-min").value = Math.floor(seconds / 60);
+        $(id + "-sec").value = seconds % 60;
       }
-      el.dataset.lastUnit = u;
     });
-    ["pace-min", "pace-sec", "tm-pace-min", "tm-pace-sec", "rw-run-pace-min", "rw-run-pace-sec", "rw-walk-pace-min", "rw-walk-pace-sec"].forEach(function (id) {
-      var el = $(id);
-      if (el && !el.dataset.lastUnit) el.dataset.lastUnit = "miles";
-    });
-    [["pace-min", "pace-sec"], ["tm-pace-min", "tm-pace-sec"], ["rw-run-pace-min", "rw-run-pace-sec"], ["rw-walk-pace-min", "rw-walk-pace-sec"]].forEach(function (pair) {
-      var min = $(pair[0]), sec = $(pair[1]);
-      if (!min || !sec) return;
-      if (min.dataset.lastUnit !== u) {
-        var pace = parseHMS(0, num(pair[0], 0), num(pair[1], 0));
-        if (pace > 0) {
-          var converted = Math.round(u === "km" ? pace / KM_PER_MILE : pace * KM_PER_MILE);
-          min.value = Math.floor(converted / 60);
-          sec.value = converted % 60;
-        }
-      }
-      min.dataset.lastUnit = u;
-      sec.dataset.lastUnit = u;
-    });
-    var dist = $("distance");
-    if (dist && dist.dataset.lastUnit && dist.dataset.lastUnit !== u) {
-      var v = parseFloat(dist.value);
-      if (isFinite(v) && v > 0) {
-        dist.value = u === "km" ? (v * KM_PER_MILE).toFixed(3) : (v / KM_PER_MILE).toFixed(3);
-      }
-    }
-    if (dist) dist.dataset.lastUnit = u;
     calc();
   }
 
@@ -135,9 +148,7 @@
       dist.focus();
       return;
     }
-    var u = getUnit();
-    dist.value = (u === "km" ? p.km : p.miles).toFixed(u === "km" ? 3 : 4);
-    dist.dataset.lastUnit = u;
+    setDistanceKm(p.km);
     calc();
   }
 
@@ -145,9 +156,9 @@
     if (!$("out-pace") && !$("out-primary")) return;
     var mode = getMode();
     var unit = getUnit();
-    var distance = Math.max(0, num("distance", 0));
+    var distance = metricValues.distance || 0;
     var timeSec = parseHMS(num("hours", 0), num("minutes", 0), num("seconds", 0));
-    var paceSec = parseHMS(0, num("pace-min", 0), num("pace-sec", 0));
+    var paceSec = pacePerKm.pace;
 
     var pace, finish, distOut, note;
 
@@ -178,24 +189,27 @@
       finish = timeSec;
       distOut = timeSec / paceSec;
       note = "Distance from time ÷ pace.";
-      var distEl = $("distance");
-      if (distEl) distEl.value = distOut.toFixed(3);
+      setDistanceKm(distOut);
     }
 
+    // Convert only the outputs. In particular, never multiply a rounded pace
+    // by the display distance to calculate finish time.
+    var displayPace = pace * kmPerUnit();
+    distOut /= kmPerUnit();
     var label = unit === "km" ? "/km" : "/mi";
-    var speed = pace > 0 ? 3600 / pace : 0;
+    var speed = displayPace > 0 ? 3600 / displayPace : 0;
     var speedLabel = unit === "km" ? "km/h" : "mph";
 
-    setText("out-pace", formatPace(pace) + " " + label);
+    setText("out-pace", formatPace(displayPace) + " " + label);
     setText("out-finish", formatHMS(finish));
     setText("out-distance", (isFinite(distOut) ? distOut.toFixed(3) : "—") + " " + (unit === "km" ? "km" : "mi"));
     setText("out-speed", speed > 0 ? speed.toFixed(2) + " " + speedLabel : "—");
-    setText("out-primary", formatPace(pace) + " " + label);
+    setText("out-primary", formatPace(displayPace) + " " + label);
     setText("out-note", note);
 
     // splits table for common races if we have a pace
     renderSplits(pace, unit);
-    renderEquivalent(pace, unit);
+    renderEquivalent(displayPace, unit);
   }
 
   function renderEmpty(msg) {
@@ -204,31 +218,24 @@
     setText("out-distance", "—");
     setText("out-speed", "—");
     setText("out-primary", "—");
+    setText("out-equiv", "—");
     setText("out-note", msg || "");
     var splits = $("splits-body");
     if (splits) splits.innerHTML = "";
   }
 
-  function renderSplits(pacePerUnit, unit) {
+  function renderSplits(secondsPerKm, unit) {
     var body = $("splits-body");
-    if (!body || !isFinite(pacePerUnit) || pacePerUnit <= 0) return;
+    if (!body || !isFinite(secondsPerKm) || secondsPerKm <= 0) return;
     var rows = [];
-    var maxUnits = unit === "km" ? 42 : 26;
-    var step = 1;
-    var limit = Math.min(maxUnits, 10);
-    // show first 5 + half + marathon markers via race presets instead
+    var factor = kmPerUnit();
     for (var i = 1; i <= 5; i++) {
-      rows.push({ label: i + " " + (unit === "km" ? "km" : "mi"), sec: pacePerUnit * i });
+      rows.push({ label: i + " " + unitLabel(), sec: secondsPerKm * factor * i });
     }
-    var races = [
-      { name: "5K", km: 5, miles: 3.106855961 },
-      { name: "10K", km: 10, miles: 6.213711922 },
-      { name: "Half", km: 21.0975, miles: 13.109375 },
-      { name: "Marathon", km: 42.195, miles: 26.21875 }
-    ];
-    races.forEach(function (r) {
-      var d = unit === "km" ? r.km : r.miles;
-      rows.push({ label: r.name + " (" + d.toFixed(unit === "km" ? 1 : 2) + ")", sec: pacePerUnit * d });
+    ["5k", "10k", "half", "marathon"].forEach(function (key) {
+      var race = PRESETS[key];
+      var d = race.km / factor;
+      rows.push({ label: race.name + " (" + d.toFixed(unit === "km" ? 1 : 2) + ")", sec: secondsPerKm * race.km });
     });
     body.innerHTML = rows.map(function (r) {
       return "<tr><td>" + r.label + "</td><td>" + formatHMS(r.sec) + "</td></tr>";
@@ -252,9 +259,9 @@
   function calcTreadmill() {
     if (!$("tm-out-pace")) return;
     var unit = getUnit();
-    var paceSec = parseHMS(0, num("tm-pace-min", 0), num("tm-pace-sec", 0));
+    var paceSec = pacePerKm["tm-pace"] * kmPerUnit();
     var incline = Math.max(0, num("tm-incline", 0));
-    var distance = Math.max(0, num("tm-distance", 0));
+    var distance = metricValues["tm-distance"] || 0;
     if (paceSec <= 0) {
       setText("tm-out-pace", "—");
       setText("tm-out-effort", "—");
@@ -265,7 +272,7 @@
     // Rough outdoor-equivalent: each 1% incline adds ~12 sec/km or ~20 sec/mi of effort
     var addPer = unit === "km" ? 12 : 20;
     var effortPace = paceSec + incline * addPer;
-    var finish = distance > 0 ? paceSec * distance : 0;
+    var finish = distance > 0 ? pacePerKm["tm-pace"] * distance : 0;
     setText("tm-out-pace", formatPace(paceSec) + (unit === "km" ? " /km" : " /mi"));
     setText("tm-out-effort", formatPace(effortPace) + (unit === "km" ? " /km equiv." : " /mi equiv."));
     setText("tm-out-finish", distance > 0 ? formatHMS(finish) : "—");
@@ -276,9 +283,9 @@
   function calcBike() {
     if (!$("bike-out-speed")) return;
     var unit = getUnit();
-    var distance = Math.max(0, num("bike-distance", 0));
+    var distance = metricValues["bike-distance"] || 0;
     var timeSec = parseHMS(num("bike-hours", 0), num("bike-minutes", 0), num("bike-seconds", 0));
-    var speedIn = num("bike-speed", 0);
+    var speedIn = metricValues["bike-speed"] || 0;
     var mode = document.body.getAttribute("data-bike-mode") || "speed";
     if (mode === "speed") {
       if (distance <= 0 || timeSec <= 0) {
@@ -288,8 +295,8 @@
         setText("bike-out-note", "Enter distance and ride time.");
         return;
       }
-      var speed = distance / (timeSec / 3600);
-      var pace = timeSec / distance;
+      var speed = distance / (timeSec / 3600) / kmPerUnit();
+      var pace = timeSec / distance * kmPerUnit();
       setText("bike-out-speed", speed.toFixed(2) + (unit === "km" ? " km/h" : " mph"));
       setText("bike-out-pace", formatPace(pace) + (unit === "km" ? " /km" : " /mi"));
       setText("bike-out-finish", formatHMS(timeSec));
@@ -303,8 +310,8 @@
         return;
       }
       var finish = (distance / speedIn) * 3600;
-      var pace2 = finish / distance;
-      setText("bike-out-speed", speedIn.toFixed(2) + (unit === "km" ? " km/h" : " mph"));
+      var pace2 = finish / distance * kmPerUnit();
+      setText("bike-out-speed", (speedIn / kmPerUnit()).toFixed(2) + (unit === "km" ? " km/h" : " mph"));
       setText("bike-out-pace", formatPace(pace2) + (unit === "km" ? " /km" : " /mi"));
       setText("bike-out-finish", formatHMS(finish));
       setText("bike-out-note", "Finish time from distance ÷ speed.");
@@ -315,11 +322,11 @@
   function calcRunWalk() {
     if (!$("rw-out-pace")) return;
     var unit = getUnit();
-    var distance = Math.max(0, num("rw-distance", 0));
+    var distance = metricValues["rw-distance"] || 0;
     var runMin = Math.max(0, num("rw-run-min", 0));
     var walkMin = Math.max(0, num("rw-walk-min", 0));
-    var runPace = parseHMS(0, num("rw-run-pace-min", 0), num("rw-run-pace-sec", 0));
-    var walkPace = parseHMS(0, num("rw-walk-pace-min", 0), num("rw-walk-pace-sec", 0));
+    var runPace = pacePerKm["rw-run-pace"];
+    var walkPace = pacePerKm["rw-walk-pace"];
     if (distance <= 0 || (runMin + walkMin) <= 0 || runPace <= 0 || walkPace <= 0) {
       setText("rw-out-pace", "—");
       setText("rw-out-finish", "—");
@@ -332,7 +339,7 @@
     // Intervals are time-weighted: distance covered = runTime/runPace + walkTime/walkPace.
     var avgPace = cycle / (runMin / runPace + walkMin / walkPace);
     var finish = avgPace * distance;
-    setText("rw-out-pace", formatPace(avgPace) + (unit === "km" ? " /km" : " /mi"));
+    setText("rw-out-pace", formatPace(avgPace * kmPerUnit()) + (unit === "km" ? " /km" : " /mi"));
     setText("rw-out-finish", formatHMS(finish));
     setText("rw-out-run-share", Math.round(runFrac * 100) + "% run / " + Math.round(walkFrac * 100) + "% walk");
     setText("rw-out-note", "Average pace uses total interval time divided by distance covered.");
@@ -489,6 +496,7 @@
   }
 
   function bind() {
+    bindMeasurements();
     document.querySelectorAll("[data-unit-btn]").forEach(function (btn) {
       btn.addEventListener("click", function () { setUnit(btn.getAttribute("data-unit-btn")); calcTreadmill(); calcBike(); calcRunWalk(); });
     });
@@ -532,7 +540,7 @@
     if (calcBtn) calcBtn.addEventListener("click", function () { calc(); calcTreadmill(); calcBike(); calcRunWalk(); });
     var resetBtn = $("reset-btn");
     if (resetBtn) resetBtn.addEventListener("click", function () {
-      var d = $("distance"); if (d) d.value = getUnit() === "km" ? "5" : "3.107";
+      if ($("distance")) setDistanceKm(PRESETS["5k"].km);
       var h = $("hours"); if (h) h.value = "0";
       var m = $("minutes"); if (m) m.value = "28";
       var s = $("seconds"); if (s) s.value = "0";
@@ -544,8 +552,6 @@
     bindChart();
 
     // init
-    var dist = $("distance");
-    if (dist && !dist.dataset.lastUnit) dist.dataset.lastUnit = getUnit();
     if (document.body.getAttribute("data-page") === "home") {
       setMode(getMode());
       calc();
